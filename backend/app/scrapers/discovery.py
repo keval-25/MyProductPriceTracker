@@ -118,7 +118,9 @@ async def find_top5_cheapest_genuine_stores(query: str) -> List[StoreOffer]:
 
     offers: List[StoreOffer] = []
 
-    # 2. Extract & Score genuine offers
+    # 2. Extract, Score & LLM-Verify genuine offers
+    from app.scrapers.llm_verifier import verify_product_match_llm
+
     for domain, (sname, surl) in raw_discovered.items():
         trust_info = TRUSTED_STORES_DB.get(domain, {
             "name": sname,
@@ -130,7 +132,15 @@ async def find_top5_cheapest_genuine_stores(query: str) -> List[StoreOffer]:
         try:
             adapter = get_adapter(sname)
             res = await adapter.fetch_price(surl)
-            if res:
+            if res and res.price:
+                # Run LLM / Strict Product Matcher to eliminate false positives
+                target_title = res.product_name or query
+                is_match, conf, reason = await verify_product_match_llm(query, target_title, res.price)
+
+                if not is_match:
+                    logger.warning(f"LLM Filtered False Positive on {sname}: '{target_title}' -> Reason: {reason}")
+                    continue
+
                 offers.append(StoreOffer(
                     store_name=trust_info["name"],
                     url=surl,

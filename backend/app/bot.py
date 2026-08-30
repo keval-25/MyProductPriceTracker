@@ -91,10 +91,16 @@ class TelegramBotHandler:
                 else:
                     reply_parts = []
                     for prod in products:
-                        lines = [f"⌨️ <b>{prod.name}</b>\n"]
+                        lines = [f"⌨️ <b>{prod.name}</b>"]
+                        lines.append("🏆 <b>TOP CHEAPEST GENUINE STORES:</b>\n")
+                        
                         obs_list = []
+                        valid_listings = []
+
                         for listing in prod.listings:
                             retailer_name = listing.retailer.name if listing.retailer else "Store"
+                            trust_badge = "🛡️ Verified" if listing.retailer and listing.retailer.trust_level == "OFFICIAL" else "⭐ Genuine"
+                            
                             latest = (
                                 db.query(PriceObservation)
                                 .filter(PriceObservation.listing_id == listing.id)
@@ -102,26 +108,28 @@ class TelegramBotHandler:
                                 .first()
                             )
                             if latest and latest.status == "SUCCESS" and latest.price:
-                                lines.append(f"• <a href='{listing.url}'><b>{retailer_name}</b></a>: ₹{latest.price:,.0f}")
+                                valid_listings.append((latest.price, retailer_name, listing.url, trust_badge))
                                 obs_list.append(latest.price)
-                            else:
-                                status_txt = latest.status if latest else "UNCHECKED"
-                                lines.append(f"• <a href='{listing.url}'><b>{retailer_name}</b></a>: {status_txt}")
+
+                        # Sort stores by cheapest price first
+                        valid_listings.sort(key=lambda x: x[0])
+
+                        for idx, (price_val, rname, rurl, tbadge) in enumerate(valid_listings[:5], start=1):
+                            cheapest_tag = " 🏷️ <i>CHEAPEST!</i>" if idx == 1 else ""
+                            lines.append(f"{idx}. <a href='{rurl}'><b>{rname}</b></a>: <b>₹{price_val:,.0f}</b> ({tbadge}){cheapest_tag}")
 
                         lowest = min(obs_list) if obs_list else None
-                        if lowest:
-                            lines.append(f"\n🏆 <b>Lowest:</b> ₹{lowest:,.0f}")
-                        lines.append(f"🎯 <b>Target:</b> ₹{prod.target_price:,.0f}")
+                        lines.append(f"\n🎯 <b>Target Price:</b> ₹{prod.target_price:,.0f}")
 
                         if lowest:
                             if lowest <= prod.target_price:
-                                status = "🔥 BUY NOW"
+                                status = "🔥 BUY NOW — Target Price Reached!"
                             elif lowest <= 1800:
-                                status = "✨ GOOD PRICE"
+                                status = "✨ GOOD PRICE — Close to target!"
                             elif lowest <= 1900:
                                 status = "📈 NEAR TARGET"
                             elif lowest <= prod.max_price:
-                                status = "⏳ WAIT"
+                                status = "⏳ WAIT for price drop"
                             else:
                                 status = "❌ ABOVE BUDGET"
                         else:
@@ -129,10 +137,10 @@ class TelegramBotHandler:
 
                         lines.append(f"Recommendation: <b>{status}</b>")
                         
-                        # Add quick links
-                        buy_links = [f"<a href='{l.url}'>🛒 {l.retailer.name}</a>" for l in prod.listings if l.active]
+                        # Direct Purchase Links
+                        buy_links = [f"<a href='{l.url}'>🛒 Buy on {l.retailer.name}</a>" for l in prod.listings if l.active]
                         if buy_links:
-                            lines.append(f"\n<b>Direct Store Links:</b> " + " | ".join(buy_links))
+                            lines.append(f"\n<b>Direct Purchase Links:</b>\n" + " • ".join(buy_links))
 
                         reply_parts.append("\n".join(lines))
 

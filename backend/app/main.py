@@ -1,11 +1,16 @@
 import os
+import sys
 import asyncio
 import logging
+from pathlib import Path
+
+# Add backend root directory to sys.path so 'app' package is always resolvable
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pathlib import Path
 import httpx
 
 from app.config import settings

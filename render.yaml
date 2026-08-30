@@ -18,3 +18,5 @@ services:
         value: "Asia/Kolkata"
       - key: CHECK_TIMES
         value: "10:00,20:00"
+      - key: GEMINI_API_KEY
+        sync: false

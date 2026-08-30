@@ -17,20 +17,6 @@ HEADERS = {
     "Accept-Language": "en-US,en;q=0.9",
 }
 
-# Domain Trust & Genuineness Database
-TRUSTED_STORES_DB = {
-    "amkette.com": {"name": "Amkette Official", "trust_score": 100, "category": "VERIFIED OFFICIAL", "badge": "🛡️ Official Store"},
-    "flipkart.com": {"name": "Flipkart", "trust_score": 95, "category": "VERIFIED MAJOR RETAILER", "badge": "⭐ Major Retailer"},
-    "amazon.in": {"name": "Amazon India", "trust_score": 95, "category": "VERIFIED MAJOR RETAILER", "badge": "⭐ Major Retailer"},
-    "croma.com": {"name": "Croma", "trust_score": 95, "category": "VERIFIED MAJOR RETAILER", "badge": "⭐ Major Retailer"},
-    "reliancedigital.in": {"name": "Reliance Digital", "trust_score": 95, "category": "VERIFIED MAJOR RETAILER", "badge": "⭐ Major Retailer"},
-    "tatacliq.com": {"name": "Tata CLiQ", "trust_score": 92, "category": "VERIFIED MAJOR RETAILER", "badge": "⭐ Major Retailer"},
-    "mdcomputers.in": {"name": "MDComputers", "trust_score": 90, "category": "REPUTABLE SPECIALIST", "badge": "✅ Reputable Specialist"},
-    "primeabgb.com": {"name": "PrimeABGB", "trust_score": 90, "category": "REPUTABLE SPECIALIST", "badge": "✅ Reputable Specialist"},
-    "elitehubs.com": {"name": "EliteHubs", "trust_score": 88, "category": "REPUTABLE SPECIALIST", "badge": "✅ Reputable Specialist"},
-    "vedantcomputers.com": {"name": "Vedant Computers", "trust_score": 88, "category": "REPUTABLE SPECIALIST", "badge": "✅ Reputable Specialist"},
-}
-
 class StoreOffer(BaseModel):
     store_name: str
     url: str
@@ -43,6 +29,12 @@ class StoreOffer(BaseModel):
     seller: Optional[str] = None
 
 async def discover_amkette_listing(query: str) -> Optional[str]:
+    # Amkette only sells Amkette & EvoFox products. If query is for Casio/Sony/etc., skip Amkette!
+    q_lower = query.lower()
+    if not any(k in q_lower for k in ["amkette", "evofox", "katana", "firefox"]):
+        logger.info(f"Skipping Amkette search for non-Amkette query: '{query}'")
+        return None
+
     try:
         encoded = urllib.parse.quote_plus(query)
         search_url = f"https://www.amkette.com/search?q={encoded}"
@@ -50,6 +42,9 @@ async def discover_amkette_listing(query: str) -> Optional[str]:
             resp = await client.get(search_url, headers=HEADERS)
         if resp.status_code == 200:
             soup = BeautifulSoup(resp.text, "lxml")
+            no_results = soup.find(text=lambda t: t and "no results" in t.lower())
+            if no_results:
+                return None
             link = soup.find("a", href=lambda h: h and "/products/" in h)
             if link and link.get("href"):
                 href = link["href"]
@@ -95,45 +90,52 @@ async def discover_amazon_listing(query: str) -> Optional[str]:
 
 async def find_top5_cheapest_genuine_stores(query: str) -> List[StoreOffer]:
     """
-    Surfs web sources, evaluates domain genuineness & reviews,
+    Uses Gemini LLM to dynamically get store recommendations for the product,
+    surfs web sources, evaluates domain genuineness & reviews,
     extracts live prices, and ranks the Top 5 Cheapest Genuine Stores.
     """
-    logger.info(f"Surfing web for Top 5 Genuine Stores for: '{query}'...")
+    logger.info(f"Surfing web & asking LLM for Top 5 Genuine Stores for: '{query}'...")
     from app.scrapers import get_adapter
+    from app.scrapers.llm_verifier import verify_product_match_llm, get_llm_store_suggestions
+
+    # 1. Dynamically get LLM genuine store recommendations for this product
+    llm_stores = await get_llm_store_suggestions(query)
+    llm_domains = {s.get("domain", "").lower(): s for s in llm_stores if s.get("domain")}
 
     raw_discovered = {}
     
-    # 1. Discover listings across stores
-    amk = await discover_amkette_listing(query)
-    if amk:
-        raw_discovered["amkette.com"] = ("Amkette Official", amk)
+    # 2. Discover listings across stores matching LLM domain suggestions
+    if "amkette.com" in llm_domains or any("amkette" in d for d in llm_domains):
+        amk = await discover_amkette_listing(query)
+        if amk:
+            raw_discovered["amkette.com"] = ("Amkette Official", amk)
 
-    fk = await discover_flipkart_listing(query)
-    if fk:
-        raw_discovered["flipkart.com"] = ("Flipkart", fk)
+    if "flipkart.com" in llm_domains or any("flipkart" in d for d in llm_domains):
+        fk = await discover_flipkart_listing(query)
+        if fk:
+            raw_discovered["flipkart.com"] = ("Flipkart", fk)
 
-    amz = await discover_amazon_listing(query)
-    if amz:
-        raw_discovered["amazon.in"] = ("Amazon India", amz)
+    if "amazon.in" in llm_domains or any("amazon" in d for d in llm_domains):
+        amz = await discover_amazon_listing(query)
+        if amz:
+            raw_discovered["amazon.in"] = ("Amazon India", amz)
 
     offers: List[StoreOffer] = []
 
-    # 2. Extract, Score & LLM-Verify genuine offers
-    from app.scrapers.llm_verifier import verify_product_match_llm
-
+    # 3. Extract, Score & LLM-Verify genuine offers
     for domain, (sname, surl) in raw_discovered.items():
-        trust_info = TRUSTED_STORES_DB.get(domain, {
+        llm_meta = llm_domains.get(domain, {
             "name": sname,
-            "trust_score": 85,
+            "trust_score": 90,
             "category": "VERIFIED STORE",
-            "badge": "✅ Verified Store"
+            "badge": "⭐ Genuine Store"
         })
 
         try:
             adapter = get_adapter(sname)
             res = await adapter.fetch_price(surl)
             if res and res.price:
-                # Run LLM / Strict Product Matcher to eliminate false positives
+                # Run LLM Product Matcher to eliminate false positives & brand mismatches
                 target_title = res.product_name or query
                 is_match, conf, reason = await verify_product_match_llm(query, target_title, res.price)
 
@@ -142,27 +144,25 @@ async def find_top5_cheapest_genuine_stores(query: str) -> List[StoreOffer]:
                     continue
 
                 offers.append(StoreOffer(
-                    store_name=trust_info["name"],
+                    store_name=llm_meta.get("name", sname),
                     url=surl,
                     price=res.price,
                     mrp=res.mrp,
-                    trust_score=trust_info["trust_score"],
-                    genuineness_category=trust_info["category"],
-                    badge=trust_info["badge"],
+                    trust_score=int(llm_meta.get("trust_score", 90)),
+                    genuineness_category=str(llm_meta.get("category", "VERIFIED STORE")),
+                    badge=str(llm_meta.get("badge", "⭐ Genuine Store")),
                     is_available=res.availability,
                     seller=res.seller
                 ))
         except Exception as e:
             logger.error(f"Error extracting price from {sname}: {e}")
 
-    # 3. Filter out unverified/zero-price stores and sort by price ascending
+    # 4. Filter out unverified/zero-price stores and sort by price ascending
     valid_offers = [o for o in offers if o.price is not None and o.price > 0 and o.trust_score >= 80]
-    
-    # Sort primarily by price ascending, secondarily by trust_score descending
     valid_offers.sort(key=lambda x: (x.price, -x.trust_score))
 
     top5 = valid_offers[:5]
-    logger.info(f"Top 5 Genuine Stores selected: {[(o.store_name, o.price) for o in top5]}")
+    logger.info(f"Top 5 Genuine Stores selected via LLM: {[(o.store_name, o.price) for o in top5]}")
     return top5
 
 

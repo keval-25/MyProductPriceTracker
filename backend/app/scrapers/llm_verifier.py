@@ -2,7 +2,7 @@ import os
 import re
 import json
 import logging
-from typing import Tuple, Optional, List
+from typing import Tuple, Optional, List, Dict
 import httpx
 from app.config import settings
 
@@ -56,12 +56,10 @@ async def verify_product_match_llm(target_query: str, scraped_title: str, price:
     """
     LLM-Powered Product Verification Engine.
     Uses Gemini API (if GEMINI_API_KEY environment variable is set) or strict verification engine.
-    Returns (is_exact_match, confidence_score, explanation_reason).
     """
     gemini_key = os.getenv("GEMINI_API_KEY") or os.getenv("LLM_API_KEY")
 
     if not gemini_key:
-        # Fallback to strict rule-based matcher
         return verify_product_match_strict(target_query, scraped_title)
 
     prompt = (
@@ -103,3 +101,58 @@ async def verify_product_match_llm(target_query: str, scraped_title: str, price:
         logger.warning(f"Gemini LLM verification request failed ({e}). Falling back to strict matcher.")
 
     return verify_product_match_strict(target_query, scraped_title)
+
+
+async def get_llm_store_suggestions(product_name: str) -> List[Dict]:
+    """
+    Queries Gemini LLM to dynamically recommend genuine, trusted e-commerce stores
+    specifically for the given product. Returns dynamic store metadata.
+    """
+    logger.info(f"Asking LLM for dynamic genuine store suggestions for: '{product_name}'...")
+    gemini_key = os.getenv("GEMINI_API_KEY") or os.getenv("LLM_API_KEY")
+
+    if gemini_key:
+        prompt = (
+            f"You are an e-commerce intelligence AI for India.\n"
+            f"Target Product: '{product_name}'\n\n"
+            f"Identify the top genuine, trustworthy online stores in India where this specific product is legitimately sold.\n"
+            f"Exclude stores that do NOT carry this brand.\n\n"
+            f"Respond in ONLY JSON format as an array of objects:\n"
+            f"[\n"
+            f"  {{\n"
+            f'    "name": "Store Name",\n'
+            f'    "domain": "store.com or store.in",\n'
+            f'    "trust_score": 90 to 100,\n'
+            f'    "category": "VERIFIED OFFICIAL or VERIFIED MAJOR RETAILER or REPUTABLE SPECIALIST",\n'
+            f'    "badge": "🛡️ Official Store or ⭐ Major Retailer or ✅ Reputable Specialist"\n'
+            f"  }}\n"
+            f"]\n"
+        )
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={gemini_key}"
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}
+        }
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                resp = await client.post(url, json=payload)
+            if resp.status_code == 200:
+                raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+                stores = json.loads(raw_text)
+                if isinstance(stores, list) and len(stores) > 0:
+                    logger.info(f"LLM dynamically suggested {len(stores)} genuine stores for '{product_name}': {[s.get('name') for s in stores]}")
+                    return stores
+        except Exception as e:
+            logger.warning(f"LLM store suggestion query failed ({e}). Falling back to dynamic store evaluator.")
+
+    # Dynamic Fallback based on Product Brand
+    p_lower = product_name.lower()
+    fallback_stores = [
+        {"name": "Flipkart", "domain": "flipkart.com", "trust_score": 95, "category": "VERIFIED MAJOR RETAILER", "badge": "⭐ Major Retailer"},
+        {"name": "Amazon India", "domain": "amazon.in", "trust_score": 95, "category": "VERIFIED MAJOR RETAILER", "badge": "⭐ Major Retailer"}
+    ]
+
+    if any(b in p_lower for b in ["amkette", "evofox", "katana"]):
+        fallback_stores.insert(0, {"name": "Amkette Official", "domain": "amkette.com", "trust_score": 100, "category": "VERIFIED OFFICIAL", "badge": "🛡️ Official Store"})
+
+    return fallback_stores

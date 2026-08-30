@@ -2,6 +2,7 @@ services:
   - type: web
     name: product-price-tracker
     env: python
+    plan: free
     buildCommand: "pip install -r backend/requirements.txt && cd frontend && npm install && npm run build"
     startCommand: "python -m uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT"
     envVars:
@@ -15,7 +16,3 @@ services:
         value: "Asia/Kolkata"
       - key: CHECK_TIMES
         value: "10:00,20:00"
-    disk:
-      name: price_tracker_data
-      mountPath: /app/data
-      sizeGB: 1

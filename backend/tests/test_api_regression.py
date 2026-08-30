@@ -123,6 +123,16 @@ def test_api_settings_get_and_put():
     assert "chat_id" in data
     assert data["chat_id"] == "999888777"
 
+def test_api_quick_add_product():
+    payload = {
+        "input": "Casio MTP-VT06L-7B"
+    }
+    response = client.post("/api/products/quick-add", json=payload)
+    assert response.status_code == 201
+    data = response.json()
+    assert data["id"] is not None
+    assert "Casio" in data["name"]
+
 def test_api_get_scheduler_stats():
     response = client.get("/api/stats/scheduler")
     assert response.status_code == 200

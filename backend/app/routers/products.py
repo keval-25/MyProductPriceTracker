@@ -1,17 +1,20 @@
 from typing import List, Optional
 from datetime import datetime, timezone, timedelta
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status, Body
 from sqlalchemy.orm import Session
 from sqlalchemy import func
+import logging
 
 from app.database import get_db
 from app.models import Product, Retailer, ProductListing, PriceObservation
 from app.schemas import (
     ProductOut, ProductDetailOut, ProductCreate, ProductUpdate,
-    ProductListingOut, ProductListingCreate, PriceObservationOut, CheckNowResponse
+    ProductListingOut, ProductListingCreate, PriceObservationOut, CheckNowResponse, QuickAddRequest
 )
 from app.engine import evaluate_price_status
 from app.scheduler import price_scheduler
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/products", tags=["Products"])
 
@@ -35,7 +38,7 @@ def create_product(payload: ProductCreate, db: Session = Depends(get_db)):
     return product
 
 @router.post("/quick-add", response_model=ProductDetailOut, status_code=status.HTTP_201_CREATED)
-async def quick_add_product(payload: QuickAddRequest, db: Session = Depends(get_db)):
+async def quick_add_product(payload: QuickAddRequest = Body(...), db: Session = Depends(get_db)):
     inp = payload.input.strip()
     if not inp:
         raise HTTPException(status_code=400, detail="Input cannot be empty")

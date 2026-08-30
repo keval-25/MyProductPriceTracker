@@ -134,6 +134,10 @@ async def quick_add_product(payload: QuickAddRequest, db: Session = Depends(get_
         except Exception as e:
             logger.error(f"Error fetching initial observation for auto-discovered {rname}: {e}")
 
+    # Sync full DB state to persistent JSON storage file
+    from app.json_storage import dump_db_to_json
+    dump_db_to_json(db)
+
     return build_product_detail(db, product)
 
 @router.get("/{product_id}", response_model=ProductDetailOut)

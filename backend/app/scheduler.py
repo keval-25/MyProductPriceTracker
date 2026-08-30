@@ -150,6 +150,10 @@ class PriceCheckScheduler:
                     "telegram_alert_sent": eval_res.get("alert_sent", False)
                 })
 
+            # Sync full DB state to persistent JSON storage file
+            from app.json_storage import dump_db_to_json
+            dump_db_to_json(db)
+
         except Exception as e:
             logger.error(f"Error running all price checks: {e}", exc_info=True)
         finally:

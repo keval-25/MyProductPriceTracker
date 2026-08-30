@@ -10,9 +10,15 @@ def seed_database():
     db = SessionLocal()
 
     try:
-        # Check if already seeded
+        # Check if DB already populated
         if db.query(Product).count() > 0:
             logger.info("Database already seeded. Skipping.")
+            return
+
+        # Attempt restoration from JSON backup
+        from app.json_storage import restore_db_from_json, dump_db_to_json
+        if restore_db_from_json(db):
+            logger.info("Database state restored from JSON backup.")
             return
 
         logger.info("Seeding initial data for EvoFox Katana X2 TKL Mechanical Gaming Keyboard White...")

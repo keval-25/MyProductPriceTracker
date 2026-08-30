@@ -41,99 +41,100 @@ async def quick_add_product(payload: QuickAddRequest, db: Session = Depends(get_
         raise HTTPException(status_code=400, detail="Input cannot be empty")
 
     is_url = inp.startswith("http://") or inp.startswith("https://")
-    
+    from app.scrapers.discovery import discover_all_store_listings
+    from app.scrapers import get_adapter
+
+    product_title = inp
+    initial_url_map = {}
+
     if is_url:
-        # Detect Retailer
+        # 1. Extract product title & store from provided URL
         url_lower = inp.lower()
-        retailer_name = "Marketplace"
+        primary_retailer = "Marketplace"
         if "amkette.com" in url_lower:
-            retailer_name = "Amkette"
+            primary_retailer = "Amkette"
         elif "flipkart.com" in url_lower:
-            retailer_name = "Flipkart"
+            primary_retailer = "Flipkart"
         elif "amazon" in url_lower:
-            retailer_name = "Amazon"
-            
-        ret = db.query(Retailer).filter(func.lower(Retailer.name) == retailer_name.lower()).first()
+            primary_retailer = "Amazon"
+
+        initial_url_map[primary_retailer] = inp
+
+        try:
+            adapter = get_adapter(primary_retailer)
+            res = await adapter.fetch_price(inp)
+            if res and res.product_name:
+                product_title = res.product_name
+            else:
+                product_title = inp.split("/")[-1].replace("-", " ").title()
+        except Exception:
+            product_title = inp.split("/")[-1].replace("-", " ").title()
+    
+    # 2. Auto-discover listings across ALL stores using product title
+    discovered_map = await discover_all_store_listings(product_title)
+    # Merge discovered URLs into url map
+    for rname, rurl in discovered_map.items():
+        if rname not in initial_url_map:
+            initial_url_map[rname] = rurl
+
+    # 3. Calculate target and max thresholds
+    t_price = payload.target_price or 1750.0
+    m_price = payload.max_price or 2000.0
+
+    product = Product(
+        name=product_title,
+        brand="Auto-Discovered",
+        model="Standard",
+        target_price=t_price,
+        max_price=m_price,
+        currency="INR",
+        active=True
+    )
+    db.add(product)
+    db.commit()
+    db.refresh(product)
+
+    # 4. Attach all discovered store listings & record initial observations
+    for rname, rurl in initial_url_map.items():
+        ret = db.query(Retailer).filter(func.lower(Retailer.name) == rname.lower()).first()
         if not ret:
-            ret = Retailer(name=retailer_name, base_url=inp, trust_level="MAJOR_RETAILER")
+            ret = Retailer(name=rname, base_url=rurl, trust_level="MAJOR_RETAILER")
             db.add(ret)
             db.commit()
             db.refresh(ret)
 
-        # Scrape details
-        from app.scrapers import get_adapter
-        try:
-            adapter = get_adapter(retailer_name)
-            res = await adapter.fetch_price(inp)
-        except Exception as e:
-            res = None
-
-        prod_name = (res.product_name if res and res.product_name else None) or inp.split("/")[-1].replace("-", " ").title()
-        extracted_price = res.price if res and res.price else 1800.0
-
-        t_price = payload.target_price or round(extracted_price * 0.95, -1)
-        m_price = payload.max_price or round(extracted_price * 1.10, -1)
-
-        product = Product(
-            name=prod_name,
-            brand=retailer_name,
-            model="Standard",
-            target_price=max(100.0, t_price),
-            max_price=max(t_price + 100.0, m_price),
-            currency="INR",
-            active=True
-        )
-        db.add(product)
-        db.commit()
-        db.refresh(product)
-
         listing = ProductListing(
             product_id=product.id,
             retailer_id=ret.id,
-            url=inp,
-            variant="Default",
-            seller=res.seller if res else None,
+            url=rurl,
+            variant="Standard",
+            seller=None,
             active=True
         )
         db.add(listing)
         db.commit()
         db.refresh(listing)
 
-        if res:
+        try:
+            adapter = get_adapter(rname)
+            res = await adapter.fetch_price(rurl)
             obs = PriceObservation(
                 listing_id=listing.id,
-                price=res.price,
-                mrp=res.mrp,
-                availability=res.availability,
-                seller=res.seller,
-                currency=res.currency,
+                price=res.price if res else None,
+                mrp=res.mrp if res else None,
+                availability=res.availability if res else False,
+                seller=res.seller if res else None,
+                currency=res.currency if res else "INR",
                 checked_at=datetime.now(timezone.utc),
-                status=res.status,
-                error_message=res.error_message
+                status=res.status if res else "FETCH_FAILED",
+                error_message=res.error_message if res else "Discovery error"
             )
             db.add(obs)
             db.commit()
+        except Exception as e:
+            logger.error(f"Error fetching initial observation for auto-discovered {rname}: {e}")
 
-        return build_product_detail(db, product)
-
-    else:
-        # Product Name setup
-        t_price = payload.target_price or 1800.0
-        m_price = payload.max_price or 2200.0
-
-        product = Product(
-            name=inp,
-            brand="Custom",
-            model="Generic",
-            target_price=t_price,
-            max_price=m_price,
-            currency="INR",
-            active=True
-        )
-        db.add(product)
-        db.commit()
-        db.refresh(product)
-        return build_product_detail(db, product)
+    return build_product_detail(db, product)
 
 @router.get("/{product_id}", response_model=ProductDetailOut)
 def get_product(product_id: int, db: Session = Depends(get_db)):
